@@ -301,8 +301,13 @@ body {
       <option value="overlap">重叠社区 (20节点)</option>
     </select>
     <label style="font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:4px;cursor:pointer">
-      <input type="checkbox" id="weightToggle" checked onchange="useRandomWeights=this.checked;loadDataset();">边权随机 0-20
+      <input type="checkbox" id="weightToggle" checked onchange="var c=this.checked;document.getElementById('weightMin').disabled=!c;document.getElementById('weightMax').disabled=!c;useRandomWeights=c;loadDataset();">边权随机
     </label>
+    <input type="number" id="weightMin" value="0" min="0" max="9999" style="width:48px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:2px 4px;font-size:11px;font-family:inherit"
+      onchange="var v=parseInt(this.value);if(!isNaN(v)&&v>=0){weightMin=v;loadDataset();}">
+    <span style="font-size:10px;color:var(--text-secondary)">~</span>
+    <input type="number" id="weightMax" value="20" min="0" max="9999" style="width:48px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:2px 4px;font-size:11px;font-family:inherit"
+      onchange="var v=parseInt(this.value);if(!isNaN(v)&&v>=0){weightMax=v;loadDataset();}">
     <button class="btn btn-secondary" onclick="loadDataset()">加载</button>
   </div>
 </div>
@@ -354,9 +359,9 @@ body {
       </div>
       <div style="display:flex;gap:12px;align-items:center;font-size:12px;margin-top:6px">
         <span style="color:var(--text-secondary)">θ (温度):</span>
-        <input type="range" min="0" max="2" step="0.01" value="0.3" style="width:60px;accent-color:var(--warning)"
+        <input type="range" min="0" max="2" step="0.01" value="0.01" style="width:60px;accent-color:var(--warning)"
           oninput="cpTheta=parseFloat(this.value);document.getElementById('thetaVal').value=cpTheta.toFixed(2)">
-        <input type="number" id="thetaVal" value="0.30" min="0" max="100" step="0.0001" style="width:70px;background:var(--bg);color:var(--warning);border:1px solid var(--border);border-radius:4px;padding:2px 4px;font-size:11px;font-family:inherit"
+        <input type="number" id="thetaVal" value="0.01" min="0" max="100" step="0.0001" style="width:70px;background:var(--bg);color:var(--warning);border:1px solid var(--border);border-radius:4px;padding:2px 4px;font-size:11px;font-family:inherit"
           oninput="var v=parseFloat(this.value);if(!isNaN(v)&&v>=0){cpTheta=v;}">
       </div>
       <div style="font-size:10px;color:var(--text-secondary);margin-top:4px">
@@ -444,7 +449,9 @@ let communityAssignments = new Map();
 let phase1Assignments = null; // Leiden 阶段一的社区分配（用于精炼阶段两级展示）
 let lockedModularity = null;  // 聚合后锁定的模块度（避免在新聚合图上重新计算）
 let modularityBaseline = 0;  // 聚合图上的模块度偏移量，用于保持模块度显示连续
-let useRandomWeights = true; // 初始图是否使用随机边权 0-20
+let useRandomWeights = true;
+let weightMin = 0;        // 随机边权下限
+let weightMax = 20;       // 随机边权上限
 let playInterval = null;
 let playSpeed = 5;
 let currentLevel = 0;
@@ -452,7 +459,7 @@ let levelData = [];
 let isPlaying = false;
 let refineStats = { merges: 0, fixed: 0, vetoed: 0 };
 let cpGamma = 1.0;   // CPM 分辨率参数 γ
-let cpTheta = 0.3;   // 随机合并温度 θ (→0 趋近贪心)
+let cpTheta = 0.01;  // 随机合并温度 θ (→0 趋近贪心)
 
 let svg, gRoot, gGraph, gHulls, gSelfLoops, gEdges, gEdgeLabels, gNodes, gLabels, simulation, zoomBehavior;
 let nodePositions = new Map();
@@ -506,7 +513,8 @@ function buildGraph(nodes, edges) {
 function totalEdgeWeight(graph) { return graph.edges.reduce((s,e) => s + (e.weight||1), 0); }
 
 function nodeDegree(graph, nodeId) {
-  return (graph.adjMap.get(nodeId) || []).reduce((s,e) => s + e.weight, 0);
+  const adj = graph.adjMap.get(nodeId) || [];
+  return adj.reduce((s, e) => s + e.weight + (e.target === nodeId ? e.weight : 0), 0);
 }
 
 function computeModularity(graph, communities) {
@@ -545,6 +553,7 @@ function computeModularityGain(graph, nodeId, currentComm, targetComm, communiti
     if (nc === currentComm) ki_in_current += e.weight;
     if (nc === targetComm) ki_in_target += e.weight;
   });
+  const A_ii = adj.filter(e => e.target === nodeId).reduce((s, e) => s + e.weight, 0);
   let tot_current = 0, tot_target = 0;
   graph.nodes.forEach(n => {
     const d = nodeDegree(graph, n.id);
@@ -552,7 +561,7 @@ function computeModularityGain(graph, nodeId, currentComm, targetComm, communiti
     if (communities.get(n.id) === targetComm) tot_target += d;
   });
   const m2 = 2 * m;
-  return (ki_in_target - ki_in_current) / m - ki * (tot_target - tot_current + ki) / (m2 * m);
+  return (ki_in_target - ki_in_current + A_ii) / m - ki * (tot_target - tot_current + ki) / (m2 * m);
 }
 
 // 常数波茨模型 (Constant Potts Model) 增益 — 用于 Leiden 精炼阶段
@@ -562,7 +571,7 @@ function computeCPMGain(graph, nodeId, currentComm, targetComm, communities, gam
   let ki_in_current = 0, ki_in_target = 0;
   adj.forEach(e => {
     const nc = communities.get(e.target);
-    if (nc === currentComm) ki_in_current += e.weight;
+    if (e.target !== nodeId && nc === currentComm) ki_in_current += e.weight;
     if (nc === targetComm) ki_in_target += e.weight;
   });
   let n_current = 0, n_target = 0;
@@ -594,10 +603,11 @@ function computeCPMHamiltonian(graph, nodeIds, communities, gamma) {
     mems.forEach(v => {
       const adj = graph.adjMap.get(v) || [];
       adj.forEach(e => {
-        if (ms.has(e.target)) eInternal += e.weight;
+        if (ms.has(e.target)) {
+          eInternal += e.weight * (e.target === v ? 2 : 1);
+        }
       });
     });
-    // 每条内部边被数了两次
     eInternal /= 2;
     H += eInternal - gamma * nC * (nC - 1) / 2;
   });
@@ -611,19 +621,22 @@ function isNodeWellConnectedToSubset(graph, nodeId, subset, gamma) {
   const memberSet = new Set(subset);
   const adj = graph.adjMap.get(nodeId) || [];
   let eInternal = 0;
-  adj.forEach(e => { if (memberSet.has(e.target)) eInternal += e.weight; });
-  return eInternal >= gamma * 1 * (subset.length - 1);
+  adj.forEach(e => {
+    if (e.target !== nodeId && memberSet.has(e.target)) eInternal += e.weight;
+  });
+  return eInternal >= gamma * (subset.length - 1);
 }
 
 // 论文条件：子社区 C' 对父社区 S 的连通性
 // E(C', S−C') ≥ γ · ||C'|| · (||S|| − ||C'||)
-function isSubCommunityWellConnected(graph, subMembers, subset, subCommsMap, gamma) {
+function isSubCommunityWellConnected(graph, subMembers, subset, gamma) {
   const memberSet = new Set(subset);
+  const subSet = new Set(subMembers);
   let eExternal = 0;
   subMembers.forEach(v => {
     const adj = graph.adjMap.get(v) || [];
     adj.forEach(e => {
-      if (memberSet.has(e.target) && !subMembers.includes(e.target)) {
+      if (e.target !== v && memberSet.has(e.target) && !subSet.has(e.target)) {
         eExternal += e.weight;
       }
     });
@@ -654,6 +667,24 @@ function isCommunityConnected(graph, commId, communities) {
     });
   }
   return visited.size === members.length;
+}
+
+function isMemberSetConnected(graph, memberIds) {
+  if (memberIds.length <= 1) return true;
+  const memberSet = new Set(memberIds);
+  const visited = new Set();
+  const stack = [memberIds[0]];
+  visited.add(memberIds[0]);
+  while (stack.length) {
+    const cur = stack.pop();
+    (graph.adjMap.get(cur)||[]).forEach(e => {
+      if (memberSet.has(e.target) && !visited.has(e.target)) {
+        visited.add(e.target);
+        stack.push(e.target);
+      }
+    });
+  }
+  return visited.size === memberIds.length;
 }
 
 function countDisconnectedCommunities(graph, communities) {
@@ -872,9 +903,9 @@ function* leidenRefinementGenerator(graph, phase1Comms) {
       const candidates = [];
       for (const targetSub of neighborSubs) {
         const targetMems = members.filter(m => subComms.get(m) === targetSub);
-        if (!isSubCommunityWellConnected(graph, targetMems, members, subComms, gamma)) continue;
+        if (!isSubCommunityWellConnected(graph, targetMems, members, gamma)) continue;
         const gain = computeCPMGain(graph, nodeId, nodeId, targetSub, subComms, gamma);
-        if (gain >= 0) candidates.push({ sub: targetSub, gain });
+        if (gain > 0) candidates.push({ sub: targetSub, gain });
       }
 
       if (candidates.length === 0) continue;
@@ -893,6 +924,13 @@ function* leidenRefinementGenerator(graph, phase1Comms) {
       }
 
       subComms.set(nodeId, chosenSub.sub);
+      // 保证合并后的子社区内部连通
+      const mergedMembers = members.filter(m => subComms.get(m) === chosenSub.sub);
+      if (!isMemberSetConnected(graph, mergedMembers)) {
+        refineStats.vetoed = (refineStats.vetoed || 0) + 1;
+        subComms.set(nodeId, nodeId);
+        continue;
+      }
       refineStats.merges++;
 
       const visibleComms = mergeRefined(phase1Comms, subComms, members, comm, P_refined);
@@ -1424,7 +1462,11 @@ function loadDataset(){
     case 'overlap':data=getOverlapGraph();break;
     default:data=getSimpleGraph();
   }
-  if(useRandomWeights) data=randomizeEdgeWeights(data,0,20);
+  if(useRandomWeights) {
+    const lo = Math.min(weightMin, weightMax);
+    const hi = Math.max(weightMin, weightMax);
+    data = randomizeEdgeWeights(data, lo, hi);
+  }
   graph=buildGraph(data.nodes,data.edges);
   communityAssignments=new Map();graph.nodes.forEach(n=>communityAssignments.set(n.id,n.id));
   phase1Assignments=null;lockedModularity=null;redrawHulls();
